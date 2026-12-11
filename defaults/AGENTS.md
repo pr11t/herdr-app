@@ -219,6 +219,12 @@ shows through. It uses a 32 pt header without a line beneath it.
 Personal layouts can also use the shipped `spaces`, `agents`, `tabs`,
 `pane`, `workspace-chrome`, and `workspace-status` mods.
 
+A `vnc` block shows a VNC server as a pane, drawn like any other:
+`{ "mod": "vnc", "props": { "machine": "agents", "port": 5912 } }` reaches
+a server on that machine's loopback through an ssh port forward that
+herdr-core runs; `{ "port": 5912 }` is this computer's, and
+`{ "addr": "host:port" }` any address. No VNC password or clipboard yet.
+
 **Herdr's own layouts and mods are read-only.** They are replaced whole
 on every start. Use settings.json for look (fonts, sizes, theme, colors,
 sounds), where the layout leaves them unset. Herdr (main) has no look of

@@ -477,6 +477,9 @@ pub struct AppWindow {
     model: Model,
     /// Terminal views by block id (panes and chrome terminal blocks).
     terms: HashMap<String, Term>,
+    /// VNC panes (`vnc.rs`) by pane id, kept across tab switches; the focus
+    /// handle is the pane's keyboard focus.
+    vncs: HashMap<String, (Entity<crate::vnc::VncView>, FocusHandle)>,
     /// Mod copies by slot (block id, `<stack>#header`, or `overlay:<id>`).
     copies: HashMap<String, Copy>,
     overlays: Vec<Overlay>,
@@ -615,6 +618,7 @@ impl AppWindow {
             divider_window_hovered: true,
             model: Model::default(),
             terms: HashMap::new(),
+            vncs: HashMap::new(),
             copies: HashMap::new(),
             overlays: Vec::new(),
             toast_scroll: ScrollHandle::new(),
@@ -1458,6 +1462,7 @@ impl AppWindow {
         let mut mods = Vec::new();
         let visit = |n: &Node, terms: &mut Vec<(String, String)>, mods: &mut Vec<(String, Instance)>| match n.content() {
             Some(Content::Terminal { terminal }) => terms.push((n.id.clone(), terminal.clone())),
+            Some(Content::Mod { name, .. }) if name == crate::vnc::MOD => {}
             Some(Content::Mod { name, props }) => mods.push((n.id.clone(), Instance { name: name.clone(), props: props.clone() })),
             _ => {}
         };
@@ -1972,6 +1977,28 @@ impl AppWindow {
         dialog.or(shown).unwrap_or_else(|| self.focus.clone()).focus(window, cx);
     }
 
+    /// One VNC view per VNC pane in any tab (a hidden tab keeps its
+    /// connection); a closed pane's view, and with it its connection, goes.
+    fn sync_vncs(&mut self, cx: &mut Context<Self>) {
+        let wanted: Vec<(String, Value)> = self
+            .model
+            .tabs()
+            .flat_map(|c| c.root.walk())
+            .filter_map(|n| match n.content() {
+                Some(Content::Mod { name, props }) if name == crate::vnc::MOD => Some((n.id.clone(), props.clone())),
+                _ => None,
+            })
+            .collect();
+        self.vncs.retain(|id, _| wanted.iter().any(|(w, _)| w == id));
+        for (id, props) in wanted {
+            if !self.vncs.contains_key(&id) {
+                let view = cx.new(|cx| crate::vnc::VncView::new(&props, cx));
+                let focus = view.read(cx).focus.clone();
+                self.vncs.insert(id, (view, focus));
+            }
+        }
+    }
+
     /// The terminal view a pane shows: the swapped-in one, else its own.
     fn pane_term(&self, pane: &str) -> Option<&Term> {
         self.swapped.get(pane).and_then(|_| self.terms.get(&format!("{pane}{SWAP}"))).or_else(|| self.terms.get(pane))
@@ -2054,6 +2081,7 @@ impl AppWindow {
 
     fn pane_focus(&self, pane: &str, cx: &App) -> Option<FocusHandle> {
         self.pane_term(pane).map(|t| t.view.read(cx).focus_target(cx))
+            .or_else(|| self.vncs.get(pane).map(|(_, f)| f.clone()))
     }
 
     fn view_mod(&self, name: &str) -> Option<&Found> {
@@ -2167,8 +2195,11 @@ impl AppWindow {
                     let focused = m.active.as_deref() == Some(pr.id.as_str()) && focused_pane.as_deref() == Some(p.id.as_str());
                     let zoomed = ctx.zoomed.as_deref() == Some(p.id.as_str());
                     // A mod pane: what it shows, no terminal.
-                    if let Some(Content::Mod { name, .. }) = p.content() {
-                        panes.push(json!({ "pane": p.id, "terminal": null, "mod": name, "tab": ctx.id, "title": name, "name": p.title, "focused": focused, "zoomed": zoomed, "movable": self.pane_movable(&p.id) }));
+                    // Its props too, so a mod can tell copies apart (which server a VNC
+                    // pane shows); a "title" in them names the pane.
+                    if let Some(Content::Mod { name, props }) = p.content() {
+                        let title = props.get("title").and_then(Value::as_str).unwrap_or(name);
+                        panes.push(json!({ "pane": p.id, "terminal": null, "mod": name, "props": props, "tab": ctx.id, "title": title, "name": p.title, "focused": focused, "zoomed": zoomed, "movable": self.pane_movable(&p.id) }));
                         continue;
                     }
                     let Some(addr) = p.terminal() else { continue };
@@ -2972,7 +3003,7 @@ impl AppWindow {
         if self.model.space(&space).is_none() {
             return Err(format!("no space {space:?}"));
         }
-        if self.view_mod(&m).is_none() {
+        if m != crate::vnc::MOD && self.view_mod(&m).is_none() {
             return Err(format!("no mod {m:?} in mods/"));
         }
         let machine = self.machine_of(&space);
@@ -3007,7 +3038,7 @@ impl AppWindow {
         if self.model.tab_of(&target).is_none() {
             return Err(format!("no pane {target:?}"));
         }
-        if self.view_mod(&name).is_none() {
+        if name != crate::vnc::MOD && self.view_mod(&name).is_none() {
             return Err(format!("no mod {name:?} in mods/"));
         }
         let machine = self.model.space_of(&target).and_then(|s| s.machine.clone());
@@ -4827,6 +4858,10 @@ impl AppWindow {
             if self.pane_term(p).is_some_and(|t| !t.view.read(cx).owns_keyboard_focus(window, cx)) {
                 return out;
             }
+            // A VNC pane the same: its ring only while its view holds the keyboard.
+            if self.vncs.get(p).is_some_and(|(_, f)| !f.is_focused(window)) {
+                return out;
+            }
             if let Some(c) = self.model.active_tab()
                 && let Some(path) = c.root.path_to(p)
             {
@@ -5115,6 +5150,26 @@ impl AppWindow {
                             }
                         }))
                         .child(shown_terminal(&t.view, cx))
+                        .into_any_element()
+                }
+                None => div().into_any_element(),
+            },
+            Content::Mod { name, .. } if name == crate::vnc::MOD => match self.vncs.get(&n.id) {
+                Some((view, _)) => {
+                    let id = n.id.clone();
+                    div()
+                        .size_full()
+                        .on_any_mouse_down(cx.listener(move |this, _, _, cx| {
+                            if this.focused_pane.as_deref() != Some(id.as_str()) && this.model.tab_of(&id).is_some() {
+                                this.model.focus_pane(&id);
+                                this.focused_pane = Some(id.clone());
+                                this.synced_model_pane = this.model.focused_pane();
+                                this.publish(cx);
+                                this.save();
+                                cx.notify();
+                            }
+                        }))
+                        .child(view.clone())
                         .into_any_element()
                 }
                 None => div().into_any_element(),
@@ -6207,6 +6262,7 @@ impl Render for AppWindow {
             self.sync_terminal_padding(cx);
         }
         let focused = self.focused_path(window, cx);
+        self.sync_vncs(cx);
         let mut rendered_dividers = HashSet::new();
         let background = c("background");
         let scope = corners::Scope::root(self.chrome.window_blur, background);
