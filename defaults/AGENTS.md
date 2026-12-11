@@ -251,6 +251,14 @@ refuses an existing destination. It rewrites its own `mods/<name>/` asset
 paths and self-opening overlay names to the new name. Point your layout's
 `content.mod` to the clone to change its code.
 
+Or make your mod stand in for the shipped one: `"replaces": "files"` in its
+`mod.json` makes every layout, `openOverlay` and command that names `files`
+get your mod, shipped layouts included, with no clone of the layout or of
+the mods that open it. Your mod drops its own name while it does. Only one
+mod can replace a given one; a replacement of a mod that isn't installed
+(or is replaced already) keeps its own name and shows the error in
+`herdr-app status`, and one whose `mod.json` can't be read replaces nothing.
+
 If you edit a shipped file anyway, the next start moves it to
 `<name>-edited` (a mod folder or layout JSON; a number is added if taken),
 copies its layout clicks, restores Herdr's version and shows a toast.
