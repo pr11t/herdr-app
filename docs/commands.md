@@ -340,6 +340,16 @@ Clear a terminal's selection (default: the focused one).
 |---|---|
 | `terminal` | no |
 
+## `pane.view`
+
+Show a mod in a terminal's pane (default: the focused one) for now, in place of the terminal, which keeps running; its props get `pane` and `terminal`. No mod, or the one shown: the terminal again.
+
+| Argument | Required |
+|---|---|
+| `mod` | no |
+| `pane` | no |
+| `props` | no |
+
 ## `terminal.copy`
 
 Copy the focused terminal's selection. With nothing selected, that key goes to the program.

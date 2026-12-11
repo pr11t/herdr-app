@@ -97,6 +97,10 @@ the same tab. Give `direction` or `target`, not both. Focus stays with the same 
 herdr-app do pane.swap '{"pane":"p12","target":"p14"}'
 ```
 
+`pane.view {mod?, pane?, props?}` shows a mod in a terminal's pane in place
+of the terminal, which stays attached and keeps running; the same command
+again, or no `mod`, brings the terminal back. `focused().view` names it.
+
 `terminal.send_key {keys, terminal?}` sends one key such as `ctrl-b` in keys.json
 syntax. It defaults to the focused terminal, requires an attached view, and uses
 the program's current keyboard mode and the same connection as typing.

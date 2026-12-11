@@ -76,7 +76,9 @@ export function playSound(sound: string): null;
  *   terminal.keep {terminal, place?} (a running one without a pane, e.g. a sub-agent, gets one),
  *   terminal.park {terminal} (its pane goes, it keeps running; the menu's "Send back"),
  *   terminal.peek {terminal} (peek over the tab, with keep-as-tab and close),
- *   terminal.show {terminal?, pane?} (shown in the pane for now, in place of its own), terminal.copy, terminal.paste,
+ *   terminal.show {terminal?, pane?} (shown in the pane for now, in place of its own),
+ *   pane.view {mod?, pane?, props?} (a mod in a terminal's pane for now, the terminal kept running;
+ *   props get pane and terminal; again, or no mod: back), terminal.copy, terminal.paste,
  *   terminal.send_key {keys: string, terminal?} (one key in keys.json syntax, default: focused terminal, encoded in its current keyboard mode).
  *   terminal.select {terminal?, at?: {row, col} | "cursor", to?: {row, col}, mode?: "cell" | "word" | "line"} (replaces the selection; defaults to cursor and cell).
  *     With to, the view follows the exact moving end. Line mode with to covers whole screen rows,
@@ -251,6 +253,8 @@ export interface PaneInfo {
   /** Solid program background as #rrggbb under an opted-in header, including
    *  the pane's veil. Null when the app draws the usual header. Live. */
   program_background: string | null;
+  /** The mod pane.view shows in this terminal's pane for now, in place of the terminal. */
+  view?: string | null;
 }
 
 /** Every pane in every tab. A pane header mod finds its own with
@@ -299,10 +303,10 @@ export interface TerminalSelectionState {
  *  the same way (`pane` and `shown` null); implicit pane commands still act on the
  *  focused pane under the window.
  *  pane.focus {terminal} prefers the first visible layout terminal block, then a model pane.
- *  `shown`: terminal.show replacement, if any. `agent`: the agent an agent block shows.
+ *  `shown`: terminal.show replacement, if any. `view`: the mod pane.view shows there, if any. `agent`: the agent an agent block shows.
  *  `terminal` is null for mod panes. Selection describes the terminal that receives
  *  terminal commands (including a shown replacement or peek). Live. */
-export function focused(): ({ space: string; tab: string; pane: string | null; terminal: string | null; shown: string | null; agent: string | null; cwd: string | null } & TerminalSelectionState) | null;
+export function focused(): ({ space: string; tab: string; pane: string | null; terminal: string | null; shown: string | null; view: string | null; agent: string | null; cwd: string | null } & TerminalSelectionState) | null;
 
 /** The layout as written with saved clicks. Option sets affect the window, not this tree.
  *  Its name is shared("layout").
