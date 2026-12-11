@@ -468,6 +468,10 @@ pub struct Hint {
     /// `pane.go` can give it the keyboard.
     #[serde(default)]
     pub focusable: bool,
+    /// A shipped mod this one stands in for: it answers to that name instead
+    /// of its own, wherever a layout, `openOverlay` or a command names it.
+    #[serde(default)]
+    pub replaces: Option<String>,
 }
 
 fn parse_link_rules(source: &std::io::Result<String>, link_manifest: bool) -> Result<Vec<links::Rule>, String> {
@@ -502,8 +506,36 @@ pub struct Found {
 pub fn scan(previous: &BTreeMap<String, Found>) -> BTreeMap<String, Found> {
     let mut found = scan_dir(&mods_dir(), "", previous);
     found.extend(scan_dir(&frame_dir(), "frame-", previous));
+    replace_mods(&mut found);
     found
 }
+
+/// Mods whose mod.json says `"replaces": "<name>"` take that name's place, so
+/// every layout and command naming it gets them, and drop their own name (one
+/// mod, never two copies). A replacement stays under its own name, with an
+/// error, when what it names isn't there or is already replaced; one whose
+/// manifest has an error leaves the original in place.
+fn replace_mods(found: &mut BTreeMap<String, Found>) {
+    let wanted: Vec<(String, String)> = found.iter()
+        .filter(|(_, f)| f.manifest_error.is_none())
+        .filter_map(|(id, f)| Some((id.clone(), f.hint.replaces.clone()?)))
+        .collect();
+    for (id, target) in wanted {
+        let taken = found.get(&target).is_none_or(|t| t.hint.replaces.is_some());
+        if target == id || taken {
+            if let Some(f) = found.get_mut(&id) {
+                f.manifest_error = Some(format!("mod.json replaces \"{target}\", which isn't installed or is already replaced"));
+            }
+            continue;
+        }
+        if let Some(mine) = found.remove(&id) {
+            found.insert(target, mine);
+        }
+    }
+}
+
+#[cfg(test)]
+mod replaces_tests;
 
 fn scan_dir(root: &Path, prefix: &str, previous: &BTreeMap<String, Found>) -> BTreeMap<String, Found> {
     let Ok(entries) = std::fs::read_dir(root) else { return BTreeMap::new() };

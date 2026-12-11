@@ -217,6 +217,8 @@ those files or the generated guide. The app rewrites them on start.
   polling while it's false.
 - Shipped mods belong to Herdr: duplicate with `mod.clone` before editing.
   Shipped layouts likewise use `layout.clone` for a personal copy.
+  `"replaces": "<shipped mod>"` in the copy's `mod.json` makes it stand in
+  for that mod: layouts, `openOverlay` and commands naming it get the copy.
   Discover required arguments with `herdr-app commands`.
 - `InputState`, `TextareaState` and `EditorState` use `focus()` to take the
   keyboard and `blur()` to hand it back to Herdr. `release()` frees the state.
