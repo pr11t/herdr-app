@@ -123,6 +123,18 @@ impl VirtualListScrollHandle {
         });
     }
 
+    /// Takes the pending [`Self::scroll_to_item`] request (index, strategy),
+    /// for a list that scrolls by other means: GPUI's measured `list`, which
+    /// keeps its position in its own `ListState`.
+    pub fn take_deferred_scroll(&self, count: usize) -> Option<(usize, ScrollStrategy)> {
+        let mut state = self.state.borrow_mut();
+        if std::mem::take(&mut state.deferred_scroll_to_bottom) {
+            return count.checked_sub(1).map(|last| (last, ScrollStrategy::Top));
+        }
+        let deferred = state.deferred_scroll_to_item.take()?;
+        Some((deferred.item_index + deferred.offset, deferred.strategy))
+    }
+
     /// Scrolls to the bottom of the list.
     pub fn scroll_to_bottom(&self) {
         // HERDR: the last row is picked when the list is drawn, not here. The
@@ -884,6 +896,19 @@ mod tests {
         let (origins, sizes) = layout(&[20.; 10]);
         assert_eq!(visible_range(&origins, &sizes, px(150.)..px(210.)), 7..10);
         assert_eq!(visible_range(&origins, &sizes, px(0.)..px(500.)), 0..10);
+    }
+
+    #[test]
+    fn measured_list_scroll_uses_the_current_row_count() {
+        let handle = VirtualListScrollHandle::new();
+        handle.scroll_to_bottom();
+        assert!(matches!(handle.take_deferred_scroll(7), Some((6, ScrollStrategy::Top))));
+        assert!(handle.take_deferred_scroll(7).is_none());
+        handle.scroll_to_bottom();
+        assert!(handle.take_deferred_scroll(0).is_none());
+        handle.scroll_to_bottom();
+        handle.scroll_to_item(2, ScrollStrategy::Top);
+        assert!(matches!(handle.take_deferred_scroll(9), Some((2, ScrollStrategy::Top))));
     }
 
     #[test]

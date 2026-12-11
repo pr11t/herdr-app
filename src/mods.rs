@@ -18,6 +18,8 @@ include!(concat!(env!("OUT_DIR"), "/default_mods.rs"));
 include!(concat!(env!("OUT_DIR"), "/frame_mods.rs"));
 
 #[cfg(test)]
+mod list_scroll_tests;
+#[cfg(test)]
 mod render_tests;
 #[cfg(test)]
 mod lifecycle_tests;
