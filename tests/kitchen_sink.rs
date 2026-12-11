@@ -293,6 +293,7 @@ fn build_herdr_stub(state: Rc<RefCell<StubState>>) -> HostModule {
         ("feedbackPasteImage", Value::Null),
         ("feedbackAttachImages", json!([])),
         ("feedbackClearImages", Value::Null),
+        ("shown", json!(true)),
     ];
 
     let mut module = HostModule::new("herdr").declarations(declarations);

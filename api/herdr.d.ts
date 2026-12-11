@@ -533,6 +533,12 @@ export type HandleLink = (click: LinkClick) => "handled" | "pass" | Promise<"han
  * The exported View may implement async close(cx) for bounded final cleanup. */
 export function props(): any;
 
+/** Whether this copy is on screen now: in the shown layout, the shown tab or an open overlay.
+ *  A copy in another tab, a hidden column, an inactive stack child or behind a zoom keeps
+ *  running but isn't shown: check this before polling something slow. Not live: render()
+ *  isn't called again when it changes, so read it where the work happens (a timer). */
+export function shown(): boolean;
+
 /** Reads a value every mod can see (persisted). */
 export function shared(key: string): unknown;
 

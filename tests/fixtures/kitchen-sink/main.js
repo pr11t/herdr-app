@@ -143,6 +143,7 @@ import {
   setShared,
   nextCommand,
   watchFolder,
+  shown,
 } from "herdr";
 
 class ChildCard extends View {
@@ -441,6 +442,7 @@ export default class KitchenSink extends View {
     void terminals();
     void terminalRows("t1", 0, 5);
     void focused();
+    void shown();
     void layout();
     void layoutOptions();
     void layouts();
