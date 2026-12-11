@@ -23,6 +23,8 @@ mod list_scroll_tests;
 mod render_tests;
 #[cfg(test)]
 mod lifecycle_tests;
+#[cfg(test)]
+mod shown_tests;
 
 /// The frame's own mods (welcome, ...): the app's, not the person's. Written
 /// from the binary on every start, so no edit or broken mod can break them.
@@ -1597,6 +1599,10 @@ fn module(inst: Instance, copy: u64) -> HostModule {
             move |_| Ok(float.as_ref().map_or(HostValue::Null, |id| read(&reads, "floats", |s| s.floats.get(id).unwrap_or(&Value::Null))))
         })
         .function("props", move |_| Ok(to_host(&props)))
+        // This copy on screen now: in the shown layout, the shown tab or an
+        // open overlay (what `<mod>.<command>` keys reach). A copy in another
+        // tab, a hidden column or a stack's other child is alive but not shown.
+        .function("shown", move |_| Ok(SHOWN_COPIES.with(|s| s.borrow().contains(&copy)).into()))
         .function("shared", |a| {
             let k = a.string(0)?;
             Ok(with_shared(|s| s.values.get(k).map(to_host).unwrap_or(HostValue::Null)))
