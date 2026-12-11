@@ -1743,9 +1743,11 @@ const ELEMENT_METHODS: &str = r#"    /**
     track_focus<Self extends Element>(this: Self, handle: FocusHandle): Self;
     /**
      * Gives a plain overflow scroll area the position held by a `ScrollHandle`,
-     * or gives a virtual list the scroll position held by a
+     * or gives a virtual list, or a `list`, the scroll position held by a
      * `VirtualListScrollHandle`, so the script can drive it with
-     * `scroll_to_item` and `scroll_to_bottom`.
+     * `scroll_to_item` and `scroll_to_bottom`. On a `list`, `"top"` puts the
+     * item at the top and `"center"` only brings it into view (GPUI's list
+     * has no centring). Not on a `uniform_list`.
      *
      * Optional. Without one the list keeps a position of its own, filed under
      * the id it was built with — which is the same place a `Scrollbar` named
@@ -2160,8 +2162,9 @@ const ELEMENTS: &str = r#"
    * rules of a virtual list's renderer apply unchanged: no handlers and no
    * retained state inside it, and `cx.notify()` is refused there.
    *
-   * The list scrolls itself and paints no scrollbar; pair one with it by name,
-   * as with a scroll area:
+   * The list scrolls itself; `track_scroll(handle)` lets the script move it
+   * too (`handle.scroll_to_item(index)`). It paints no scrollbar; pair one
+   * with it by name, as with a scroll area:
    *
    * ```js
    * v_flex().relative().flex_1().min_h(0)

@@ -17,9 +17,9 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, ElementId, Empty, IntoElement, ListAlignment, ListState, Refineable as _,
-    SharedString, StyleRefinement, Styled as _, UniformListScrollHandle, Window, list as gpui_list,
-    px, uniform_list,
+    AnyElement, App, ElementId, Empty, IntoElement, ListAlignment, ListOffset, ListState,
+    Refineable as _, ScrollStrategy, SharedString, StyleRefinement, Styled as _,
+    UniformListScrollHandle, Window, list as gpui_list, px, uniform_list,
 };
 
 use crate::{
@@ -73,7 +73,8 @@ pub(in crate::materialize) fn list(
     warn_ignored_key(&behavior, name);
     warn_unhonoured_a11y(&behavior, name, &[]);
     warn_lazy_list_misuse(name, &children, &states);
-    if behavior.virtual_scroll.is_some() {
+    // A measured list honours a handle (below); a uniform one keeps GPUI's own.
+    if behavior.virtual_scroll.is_some() && matches!(spec.kind(), ListKind::Uniform) {
         tracing::warn!(
             "track_scroll is ignored on a {name}: its scroll position is GPUI's own, filed \
              under the id it was built with, which is where a Scrollbar of that name finds it"
@@ -133,14 +134,36 @@ pub(in crate::materialize) fn list(
             });
             let state = retained.update(cx, |retained, _| {
                 if retained.item_count != item_count {
-                    // Every item is a new one as far as the measurements go;
-                    // what survives is the scroll position, which `reset`
-                    // would throw away.
+                    // Every item is a new one as far as the measurements go.
+                    // GPUI moves the scroll position to the start of a splice
+                    // that covers it, which this one always does: put it back,
+                    // at the same item and offset (clamped), so a collection
+                    // that grows (a chat being written) keeps its place.
+                    let top = retained.state.logical_scroll_top();
                     retained.state.splice(0..retained.item_count, item_count);
                     retained.item_count = item_count;
+                    if item_count > 0 {
+                        let item_ix = top.item_ix.min(item_count - 1);
+                        let offset_in_item = if item_ix == top.item_ix { top.offset_in_item } else { px(0.) };
+                        retained.state.scroll_to(ListOffset { item_ix, offset_in_item });
+                    }
                 }
                 retained.state.clone()
             });
+            // The script's handle: a `scroll_to_item` it asked for since the
+            // last frame moves GPUI's list, which measures from that item.
+            if let Some(scroll) = behavior.virtual_scroll.and_then(|h| runtime.entities().virtual_scroll(h)) {
+                if let Some((index, strategy)) = scroll.take_deferred_scroll(item_count)
+                    && item_count > 0
+                {
+                    let index = index.min(item_count - 1);
+                    match strategy {
+                        ScrollStrategy::Top => state.scroll_to(ListOffset { item_ix: index, offset_in_item: px(0.) }),
+                        // GPUI's list has no centring: bring it into view.
+                        _ => state.scroll_to_reveal_item(index),
+                    }
+                }
+            }
             shared_scroll_position(&identity.clone(), window, cx)
                 .update(cx, |shared, _| *shared = SharedScroll::List(state.clone()));
 
