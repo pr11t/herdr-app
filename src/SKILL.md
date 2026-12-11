@@ -60,6 +60,11 @@ For a remote space:
 herdr-app do space.new --name "remote api" --machine vps --folder /srv/api
 ```
 
+A VNC server opens as a pane: `tab.new` or `pane.split` with the content
+`{"mod": "vnc", "props": {"machine": "agents", "port": 5912}}` (a server on
+that machine's loopback, through an ssh port forward), `{"port": 5912}`
+(this computer) or `{"addr": "host:port"}`.
+
 The folder is on that machine; tabs and splits in the space stay there.
 New-space keys and clicks follow the focused space's machine. Script commands
 without `--machine` still use this computer; `--machine ''` explicitly chooses it.
