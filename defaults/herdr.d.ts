@@ -224,11 +224,14 @@ export interface PaneScroll {
 export interface PaneInfo {
   pane: string;
   /** null for a mod pane (`pane.split {mod}`): then `mod` names it, and only
-   *  pane, mod, tab, title, name, focused and zoomed are set. */
+   *  pane, mod, props, tab, title, name, focused and zoomed are set. */
   terminal: string | null;
   mod?: string;
+  /** A mod pane's props, as given to pane.split / tab.new. */
+  props?: Record<string, unknown>;
   tab: string;
-  /** The terminal's title (what the program set), or the mod's name. */
+  /** The terminal's title (what the program set); for a mod pane, its props'
+   *  `title`, else the mod's name. */
   title: string;
   /** The name someone gave it (`pane.rename`), or null. */
   name: string | null;

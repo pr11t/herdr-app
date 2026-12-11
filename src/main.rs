@@ -37,6 +37,7 @@ mod feedback;
 mod terminal;
 mod update;
 mod update_notes;
+mod vnc;
 mod vt;
 mod win32_keys;
 mod window;
