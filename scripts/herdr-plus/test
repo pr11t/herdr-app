@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# Upstream's tests as its CI runs them on macOS (its ci.yml, which this fork
+# deletes): herdr-app's tests, the screenshot test on the real GPU, the
+# Bun script tests and the docs check. Not `just test`: on macOS that also
+# runs herdr-shell's tests, which upstream's CI leaves out there (failures
+# that predate it).
+#
+#   scripts/herdr-plus/test [--no-gpu] [--no-bun]
+source "$(dirname "$0")/common.sh"
+
+gpu=true bun=true
+for a in "$@"; do
+  case "$a" in
+    --no-gpu) gpu=false ;;
+    --no-bun) bun=false ;;
+    *) die "unknown option $a (see the top of $0)" ;;
+  esac
+done
+[[ "$(uname -s)" == Darwin ]] || die "runs upstream's macOS tests: on a Mac"
+
+# Unoptimized dependencies, as upstream's CI: a shorter compile.
+cfg=(--config 'profile.dev.package."*".opt-level=0' --config 'profile.dev.package.herdr-shell.opt-level=0')
+only=()
+for t in tests/*.rs; do
+  name="$(basename "$t" .rs)"
+  [[ "$name" == shot_pixels ]] || only+=(--test "$name")
+done
+only+=(--bins)
+
+cargo test --locked -p herdr-app "${cfg[@]}" "${only[@]}"
+if $gpu; then
+  HERDR_SHOT_NATIVE_TEST=1 cargo test --locked -p herdr-app "${cfg[@]}" --test shot_pixels
+fi
+if $bun && command -v bun >/dev/null; then
+  bun install --frozen-lockfile
+  bun run test:scripts
+  bun test scripts/docs.test.ts
+  bun scripts/docs.ts check "${CARGO_TARGET_DIR:-target}/debug/herdr-app"
+elif $bun; then
+  say "no bun here: the script tests and the docs check are skipped"
+fi
