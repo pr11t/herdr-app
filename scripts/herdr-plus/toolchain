@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# The Rust and Zig upstream builds a Herdr release with, read from its
+# release.yml at the version's tag (read, never run: our branch deletes it).
+# Prints rust=… and zig=…, for $GITHUB_OUTPUT.
+#
+#   scripts/herdr-plus/toolchain [<ref>]   (default HEAD)
+source "$(dirname "$0")/common.sh"
+
+version="$(version_of "${1:-HEAD}")"
+ensure_tag "v$version"
+yml="$(git show "v$version:.github/workflows/release.yml")"
+rust="$(sed -n 's/^  RUST_TOOLCHAIN: *"\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' <<<"$yml")"
+zig="$(sed -n 's/^  ZIG_VERSION: *"\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' <<<"$yml")"
+[[ -n "$rust" && -n "$zig" ]] || die "release.yml at v$version names no RUST_TOOLCHAIN or ZIG_VERSION; see how upstream builds now"
+echo "rust=$rust"
+echo "zig=$zig"

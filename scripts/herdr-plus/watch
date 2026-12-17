@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# What upstream changed, between two of its versions, in what decides what
+# our build does besides being Herdr: packing and signing, the updater,
+# telemetry, feedback; its compile-time switches (option_env!) and its
+# HERDR_* variables. Markdown, for the update pull request: what to read
+# before landing, and what of upstream's packing to copy into our own
+# (scripts/herdr-plus/build). Upstream's versions only, not our commits.
+#
+#   scripts/herdr-plus/watch v0.1.20 v0.1.21
+source "$(dirname "$0")/common.sh"
+
+old="${1:?usage: scripts/herdr-plus/watch <old upstream ref> <new upstream ref>}"
+new="${2:?usage: scripts/herdr-plus/watch <old upstream ref> <new upstream ref>}"
+WATCHED=(scripts/package scripts/mac-sign src/update.rs src/telemetry.rs src/feedback.rs)
+
+switches() { git grep -h -o -E 'option_env!\("[A-Za-z0-9_]+"\)' "$1" -- src crates | sort -u || true; }
+variables() { git grep -h -o -E '"HERDR_[A-Z0-9_]+"' "$1" -- src crates | tr -d '"' | sort -u || true; }
+
+changed=() lines=()
+for f in "${WATCHED[@]}"; do
+  stat="$(git diff --shortstat "$old" "$new" -- "$f")"
+  [[ -n "$stat" ]] && changed+=("$f") && lines+=("- \`$f\`:$stat")
+done
+sw_added="$(comm -13 <(switches "$old") <(switches "$new"))"
+sw_gone="$(comm -23 <(switches "$old") <(switches "$new"))"
+var_added="$(comm -13 <(variables "$old") <(variables "$new"))"
+var_gone="$(comm -23 <(variables "$old") <(variables "$new"))"
+
+if [[ ${#changed[@]} -eq 0 && -z "$sw_added$sw_gone$var_added$var_gone" ]]; then
+  echo "**Watched: nothing changed.** Packing, signing, the updater, telemetry,"
+  echo "feedback and upstream's switches are as in $old."
+else
+  echo "**Watched: read before landing.** Upstream changed what decides our"
+  echo "build beyond Herdr itself ($old → $new)."
+  echo
+  if [[ ${#changed[@]} -gt 0 ]]; then
+    echo "Files:"
+    echo
+    printf '%s\n' "${lines[@]}"
+    echo
+    echo "\`git diff $old $new -- ${changed[*]}\`"
+    echo
+  fi
+  list() { [[ -n "$2" ]] && { echo "$1: $(sed 's/^/`/; s/$/`/' <<<"$2" | paste -sd, - | sed 's/,/, /g')"; echo; }; return 0; }
+  list "New compile-time switches" "$sw_added"
+  list "Compile-time switches gone" "$sw_gone"
+  list "New HERDR_ variables" "$var_added"
+  list "HERDR_ variables gone" "$var_gone"
+fi
+echo
+echo "Upstream's changes: $UPSTREAM_URL/compare/$old...$(git rev-parse --short=12 "$new^{commit}")"

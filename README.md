@@ -1,5 +1,7 @@
 # Herdr
 
+> **herdr-plus:** Herdr with a few additions, unofficial. What they are: [HERDR-PLUS.md](HERDR-PLUS.md).
+
 Herdr is a desktop app for terminals and coding agents. Keep work in spaces, see which agents need you, and leave terminals running when you close the window.
 
 ## Install

@@ -1,0 +1,65 @@
+# Herdr.app from the stack (scripts/herdr-plus/build), without the updater:
+# every push of a work branch (update, <id>/<topic>), so each has a build to
+# try (the run's artifact; a tarball keeps the bundle's links and
+# signature), and for herdr-plus-release.yml. No secrets: a pushed branch
+# runs its own copy of this file.
+name: herdr-plus build
+
+on:
+  push:
+    branches: ["update", "*/**"]
+  workflow_call:
+    inputs:
+      ref:
+        type: string
+        required: true
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: herdr-plus-build-${{ inputs.ref || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'push' }}
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref || '' }}
+          fetch-depth: 0
+          submodules: true
+          persist-credentials: false
+      # Upstream's Rust and Zig for this Herdr, read from its release.yml at the tag.
+      - name: Toolchain
+        id: toolchain
+        run: scripts/herdr-plus/toolchain >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: ${{ steps.toolchain.outputs.rust }}
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: ${{ steps.toolchain.outputs.zig }}
+      # Downloads only: a release build shares nothing else with the tests'
+      # cache. Releases build from a clean target.
+      - name: Restore downloads
+        if: github.event_name == 'push'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: herdr-plus-test-${{ steps.toolchain.outputs.rust }}-zig${{ steps.toolchain.outputs.zig }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'vendor/**', 'crates/**') }}
+          restore-keys: herdr-plus-test-${{ steps.toolchain.outputs.rust }}-zig${{ steps.toolchain.outputs.zig }}-
+      - name: Build and pack, without the updater
+        run: scripts/herdr-plus/build
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: herdr-plus-macos-aarch64
+          path: dist/herdr-plus-macos-aarch64.tar.gz
+          if-no-files-found: error
+          retention-days: 14

@@ -1,0 +1,139 @@
+#!/usr/bin/env bash
+# Lands a work branch on main, keeping it upstream's tag plus one
+# commit per feature:
+#   update          main becomes it, as it is. It must have been moved
+#                   from this main (its tooling commit's Moved-From).
+#   <id>/<topic>    any number of commits on top of main, folded:
+#                   changes to our tooling's files into the tooling commit,
+#                   the rest into feature <id>'s commit (a new feature's
+#                   commit when there's none, named by --title or the
+#                   branch's first commit). A feature left empty goes: that's
+#                   how one is dropped.
+# The landed tree must be the branch's, file for file: what lands is what
+# the branch's checks tested.
+#
+#   scripts/herdr-plus/land <branch> [--title <subject>] [--pr <n>]
+#   --preview   print the landed commit, change nothing; on origin/main
+#               when there is one (CI's checks of a
+#               work branch run on it)
+#   --push      push main to origin (force, with a lease on what was
+#               read), not the local branch: CI's land workflow
+source "$(dirname "$0")/common.sh"
+
+branch="" title="" pr="" mode=local
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --title) title="$2"; shift 2 ;;
+    --pr) pr="$2"; shift 2 ;;
+    --preview) mode=preview; shift ;;
+    --push) mode=push; shift ;;
+    -*) die "unknown option $1 (see the top of $0)" ;;
+    *) branch="$1"; shift ;;
+  esac
+done
+[[ -n "$branch" ]] || die "usage: scripts/herdr-plus/land <branch> (see the top of $0)"
+name="${branch#origin/}"
+
+if [[ "$mode" == push ]]; then
+  git fetch -q origin "+refs/heads/$MAIN:refs/remotes/origin/$MAIN" "+refs/heads/$name:refs/remotes/origin/$name"
+  main="origin/$MAIN" head="origin/$name"
+elif [[ "$mode" == preview ]] && git rev-parse -q --verify "refs/remotes/origin/$MAIN" >/dev/null; then
+  # As CI will land it: on the fork's main.
+  main="origin/$MAIN"
+  head="$(branch_ref "$name")" || die "no branch $name"
+  [[ "$branch" == origin/* ]] && head="$branch"
+else
+  main="$(branch_ref "$MAIN")" || die "no $MAIN branch"
+  head="$(branch_ref "$name")" || die "no branch $name"
+  [[ "$branch" == origin/* ]] && head="$branch"
+fi
+main_sha="$(git rev-parse "$main^{commit}")" head_sha="$(git rev-parse "$head^{commit}")"
+base="$(base_of "$main_sha")"
+table="$(stack "$base" "$main_sha")"
+
+if [[ "$name" == "$UPDATE" ]]; then
+  hbase="$(base_of "$head_sha")"
+  htable="$(stack "$hbase" "$head_sha")"
+  moved="$(trailer "$(owner_of tooling <<<"$htable")" Moved-From)"
+  [[ "$moved" == "$main_sha" ]] ||
+    die "$name was moved from ${moved:0:12}, but $MAIN is at ${main_sha:0:12} now: move it again (the update workflow, or scripts/herdr-plus/move)"
+  new="$head_sha"
+else
+  id="${name%%/*}"
+  [[ "$name" == */* && "$id" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ && "$id" != "$UPDATE" ]] ||
+    die "$name isn't a work branch: update, or <feature id>/<topic> (tooling/<topic> for our tooling)"
+  git merge-base --is-ancestor "$main_sha" "$head_sha" || die "$name isn't on top of $MAIN (${main_sha:0:12}): rebase it there"
+  [[ -z "$(git rev-list --merges "$main_sha..$head_sha")" ]] || die "$name has merge commits: rebase them away"
+  [[ -n "$(git rev-list "$main_sha..$head_sha")" ]] || die "$name has nothing on top of $MAIN"
+  if [[ "$id" == tooling ]] && ! git diff --quiet "$main_sha" "$head_sha" -- "${NOT_TOOLING[@]}"; then
+    die "$name changes more than our tooling's files: $(git diff --name-only "$main_sha" "$head_sha" -- "${NOT_TOOLING[@]}" | paste -sd' ' -)"
+  fi
+  if [[ "$id" != tooling ]] && ! git diff --quiet "$main_sha" "$head_sha" -- .github ':(exclude,glob).github/workflows/herdr-plus-*.yml'; then
+    die "$name changes .github/ outside our workflows: a feature never does"
+  fi
+  [[ -n "$title" ]] || title="$(git log --reverse --format=%s "$main_sha..$head_sha" | head -1)"
+
+  patches="$(mktemp -d "${TMPDIR:-/tmp}/herdr-plus-land.XXXXXX")"
+  git diff --binary "$main_sha" "$head_sha" -- "${TOOLING_PATHS[@]}" >"$patches/tooling"
+  git diff --binary "$main_sha" "$head_sha" -- "${NOT_TOOLING[@]}" >"$patches/feature"
+  wt="$(scratch "$base")"
+  trap 'drop_scratch "$wt"; rm -rf "$patches"' EXIT
+
+  # fold <patch> <what>: the patch into the commit at HEAD, in the scratch.
+  fold() {
+    [[ -s "$1" ]] || return 0
+    (cd "$wt" && git apply --3way --index "$1" >/dev/null 2>&1) ||
+      die "$name's changes to $2 don't fold into its commit: a later commit changes the same lines. Make the change in the commit's own lines, or ask"
+    local msg
+    msg="$(git -C "$wt" log -1 --format=%B)"
+    if [[ -n "$pr" ]]; then msg="$(git interpret-trailers --if-exists addIfDifferent --trailer "Pull-Request: #$pr" <<<"$msg")"; fi
+    (cd "$wt" && "${G[@]}" commit -q --amend --allow-empty -F - <<<"$msg")
+  }
+  found=false
+  while read -r sha cid; do
+    (cd "$wt" && "${G[@]}" cherry-pick --allow-empty --empty=keep "$sha" >/dev/null 2>&1) ||
+      die "$MAIN doesn't rebuild on $base ($(describe "$sha")): run scripts/herdr-plus/check on it"
+    if [[ "$cid" == tooling ]]; then fold "$patches/tooling" "our tooling"; fi
+    if [[ "$cid" == "$id" && "$id" != tooling ]]; then
+      found=true
+      fold "$patches/feature" "$id"
+      if (cd "$wt" && git diff --quiet HEAD^ HEAD); then
+        (cd "$wt" && git reset -q --hard HEAD^)
+        say "$id is empty now: dropped"
+      fi
+    fi
+  done <<<"$table"
+  if ! $found && [[ "$id" != tooling && -s "$patches/feature" ]]; then
+    (cd "$wt" && git apply --index "$patches/feature") || die "$name's changes don't apply on top"
+    {
+      echo "$title"
+      echo
+      echo "Herdr-Plus: $id"
+      if [[ -n "$pr" ]]; then echo "Pull-Request: #$pr"; fi
+    } | (cd "$wt" && "${G[@]}" commit -q -F -)
+    say "$id: a new feature"
+  fi
+  new="$(git -C "$wt" rev-parse HEAD)"
+  if ! git diff --quiet "$new" "$head_sha"; then
+    git diff --stat "$head_sha" "$new" >&2
+    die "landing $name would change its files (above: the branch → landed): not landed"
+  fi
+fi
+
+case "$mode" in
+  preview) echo "$new" ;;
+  push)
+    git push -q --force-with-lease="refs/heads/$MAIN:$main_sha" origin "$new:refs/heads/$MAIN"
+    say "$MAIN: ${main_sha:0:12} → ${new:0:12} ($name)"
+    echo "$new"
+    ;;
+  local)
+    if [[ "$(git symbolic-ref -q --short HEAD || true)" == "$MAIN" ]]; then
+      git diff --quiet && git diff --cached --quiet || die "the work tree has changes: commit or drop them first"
+      git reset -q --keep "$new"
+    else
+      git branch -f "$MAIN" "$new"
+    fi
+    say "$MAIN: ${main_sha:0:12} → ${new:0:12} ($name)"
+    ;;
+esac

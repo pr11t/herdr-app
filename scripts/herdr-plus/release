@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# Releases the checked-out main commit (herdr-plus-release.yml, after
+# each land): a GitHub Release herdr-plus-<herdr>.<n> holding the build
+# (dist/). The Release makes its tag: the one tag we keep, so a release's
+# commit stays reachable after main is force-pushed. Whoever installs
+# it pins the newest Release's download. A run that stopped halfway
+# (a tag without its Release, a Release without the build) is finished,
+# not counted as done.
+#
+#   scripts/herdr-plus/release
+source "$(dirname "$0")/common.sh"
+
+[[ -n "${GITHUB_ACTIONS:-}" ]] || die "releases from CI only (herdr-plus-release.yml)"
+repo="$(fork_repo)"
+version="$(version_of HEAD)"
+sha="$(git rev-parse HEAD)"
+table="$(stack "$(base_of HEAD)" HEAD)"
+out="dist/$ARTIFACT.tar.gz"
+[[ -s "$out" ]] || die "no $out: build first"
+git fetch -q origin "+refs/tags/herdr-plus-$version.*:refs/tags/herdr-plus-$version.*" 2>/dev/null || true
+
+tag="$(git tag --points-at HEAD --list "herdr-plus-$version.*" | sort -V | tail -1)"
+if [[ -z "$tag" ]]; then
+  n="$(git tag --list "herdr-plus-$version.*" | sed "s/^herdr-plus-$version\.//" | sort -n | tail -1)"
+  tag="herdr-plus-$version.$((${n:-0} + 1))"
+fi
+notes="$GIT_DIR_ABS/herdr-plus-release.md"
+{
+  echo "Herdr $version ($UPSTREAM_URL/tree/v$version) with:"
+  echo
+  while read -r c id; do
+    [[ "$id" == tooling ]] || git log -1 --format='- %s' "$c"
+  done <<<"$table"
+  echo
+  echo "Built without upstream's updater, telemetry or feedback. What each change is: HERDR-PLUS.md."
+} >"$notes"
+title="Herdr $version plus (${tag#herdr-plus-})"
+
+if ! gh release view "$tag" --repo "$repo" >/dev/null 2>&1; then
+  gh release create "$tag" --repo "$repo" "$out" --target "$sha" --title "$title" --notes-file "$notes"
+  say "released $tag"
+elif ! gh release view "$tag" --repo "$repo" --json assets -q '.assets[].name' | grep -qx "$ARTIFACT.tar.gz"; then
+  gh release upload "$tag" --repo "$repo" "$out" --clobber
+  say "finished $tag: the build attached"
+else
+  say "already released as $tag"
+fi

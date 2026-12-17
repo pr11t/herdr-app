@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+# The pull request for a pushed work branch, into main, with GitHub's
+# own token (herdr-plus-pr.yml, herdr-plus-update.yml): nobody else opens
+# them. Its checks ran on the push and show on it.
+#   update          one pull request, kept: title and description made
+#                   again from the move's report at each move
+#   <id>/<topic>    opened once, titled by its first commit
+# Landing is the land workflow's, started by hand (Actions → land).
+#
+#   scripts/herdr-plus/open [<branch>] [--report <file>] [--dry-run]
+source "$(dirname "$0")/common.sh"
+
+dry=false branch="" report=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --dry-run) dry=true; shift ;;
+    --report) report="$2"; shift 2 ;;
+    -*) die "unknown option $1 (see the top of $0)" ;;
+    *) branch="$1"; shift ;;
+  esac
+done
+branch="${branch:-${GITHUB_REF_NAME:-$(git symbolic-ref -q --short HEAD || true)}}"
+head="$(git rev-parse --verify "$branch^{commit}" 2>/dev/null || git rev-parse --verify "origin/$branch^{commit}")" ||
+  die "no branch $branch"
+main="$(branch_ref "$MAIN")" || die "no $MAIN"
+body="$GIT_DIR_ABS/herdr-plus-pr.md"
+
+case "$branch" in
+  "$UPDATE")
+    [[ -s "$report" ]] || die "the update's pull request needs the move's report (--report)"
+    title="Herdr $(version_of "$head")"
+    {
+      cat "$report"
+      echo
+      echo "The checks ran on the push; the build is that run's artifact, to try."
+      echo "Land it with Actions → **land** → this pull request's number."
+    } >"$body"
+    ;;
+  */*)
+    title="$(git log --reverse --format=%s "$main..$head" | head -1)"
+    {
+      echo "Into \`$MAIN\`, folded into \`${branch%%/*}\`'s commit:"
+      echo
+      git log --reverse --format='- %s' "$main..$head"
+      echo
+      echo "The checks ran on the push; the build is that run's artifact, to try."
+      echo "Land it with Actions → **land** → this pull request's number."
+    } >"$body"
+    ;;
+  *) die "$branch is no work branch (update, <id>/<topic>)" ;;
+esac
+
+if $dry; then
+  say "would open or update: $branch into $MAIN, \"$title\":"
+  cat "$body" >&2
+  exit 0
+fi
+repo="$(fork_repo)"
+number="$(gh pr list --repo "$repo" --head "$branch" --base "$MAIN" --state open --json number -q '.[0].number')"
+if [[ -n "$number" ]]; then
+  if [[ "$branch" == "$UPDATE" ]]; then
+    gh pr edit "$number" --repo "$repo" --title "$title" --body-file "$body"
+    say "updated #$number"
+  else
+    say "#$number is open already"
+  fi
+else
+  gh pr create --repo "$repo" --base "$MAIN" --head "$branch" --title "$title" --body-file "$body"
+fi

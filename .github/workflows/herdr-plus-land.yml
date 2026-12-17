@@ -1,0 +1,70 @@
+# Lands a pull request on main (scripts/herdr-plus/land): started by
+# hand, Actions → land → its number. Runs main's own copy of this
+# file, never a pull request's, and only once every check of the pull
+# request has passed on the commit it shows. The update branch becomes
+# main as it is (GitHub then marks its pull request merged); an
+# <id>/<topic> branch is folded into feature <id>'s commit and its pull
+# request closed, its commits kept there; an open update is then moved
+# again at once (herdr-plus-update.yml), so it carries what just landed.
+# Then herdr-plus-release.yml releases. Agents can't start it: their token
+# can't run workflows.
+name: herdr-plus land
+
+on:
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Pull request number
+        required: true
+        type: number
+
+# gh acts on this fork, never on Herdr's repository (a fork's default).
+env:
+  GH_REPO: ${{ github.repository }}
+
+permissions:
+  actions: write
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: herdr-plus-write
+  cancel-in-progress: false
+
+jobs:
+  land:
+    if: github.ref_name == 'main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: herdr-plus
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+          ssh-key: ${{ secrets.HERDR_PLUS_DEPLOY_KEY }}
+      - name: Land
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ inputs.pr }}
+        run: |
+          fail() { echo "::error::$*"; exit 1; }
+          [[ "$GH_REPO" == "$GITHUB_REPOSITORY" && "$GH_REPO" != herdrdev/* ]] || fail "GH_REPO must be this fork"
+          state="$(gh pr view "$PR" --repo "$GH_REPO" --json state -q .state)"
+          base="$(gh pr view "$PR" --repo "$GH_REPO" --json baseRefName -q .baseRefName)"
+          branch="$(gh pr view "$PR" --repo "$GH_REPO" --json headRefName -q .headRefName)"
+          sha="$(gh pr view "$PR" --repo "$GH_REPO" --json headRefOid -q .headRefOid)"
+          title="$(gh pr view "$PR" --repo "$GH_REPO" --json title -q .title)"
+          [[ "$state" == OPEN && "$base" == main ]] || fail "#$PR isn't an open pull request into main"
+          gh pr checks "$PR" --repo "$GH_REPO" || fail "#$PR's checks haven't all passed"
+          git fetch -q origin "+refs/heads/$branch:refs/remotes/origin/$branch"
+          [[ "$(git rev-parse "origin/$branch")" == "$sha" ]] || fail "$branch moved after its checks ran: wait for them, then land again"
+          new="$(scripts/herdr-plus/land "$branch" --pr "$PR" --title "$title" --push)"
+          if [[ "$branch" == update ]]; then
+            git push -q origin --delete update
+          else
+            gh pr close "$PR" --repo "$GH_REPO" --comment "Landed on main as $new." --delete-branch
+            if git ls-remote --exit-code -q origin refs/heads/update >/dev/null; then
+              gh workflow run herdr-plus-update.yml --repo "$GH_REPO" --ref main
+            fi
+          fi

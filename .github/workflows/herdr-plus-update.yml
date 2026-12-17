@@ -1,0 +1,65 @@
+# Daily, or by hand: when upstream has released a newer Herdr
+# (releases.herdr.dev's latest.json, not a bare tag), move main onto
+# it as the branch `update` (scripts/herdr-plus/move) and open its pull
+# request, or rework the one that's open. A feature that conflicts is left
+# out and named there; the checks then fail until it's put back. An
+# `update` already moved from this main onto this version stays, with
+# any fix pushed to it.
+#
+# The push uses the deploy key in the `herdr-plus` environment, open to the
+# main branch only: the moved branch adds our workflows, which
+# GitHub's own token can't push. The pull request uses GitHub's own token.
+name: herdr-plus update
+
+on:
+  schedule:
+    - cron: "17 5 * * *"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Herdr version (empty for upstream's newest release)
+        required: false
+
+# gh acts on this fork, never on Herdr's repository (a fork's default).
+env:
+  GH_REPO: ${{ github.repository }}
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: herdr-plus-write
+  cancel-in-progress: false
+
+jobs:
+  update:
+    if: github.ref_name == 'main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: herdr-plus
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+          ssh-key: ${{ secrets.HERDR_PLUS_DEPLOY_KEY }}
+      - name: Move onto upstream's newest Herdr
+        id: move
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          before="$(git rev-parse -q --verify refs/remotes/origin/update || true)"
+          scripts/herdr-plus/move ${VERSION:+"$VERSION"}
+          after="$(git rev-parse -q --verify refs/heads/update || true)"
+          if [[ -z "$after" || "$after" == "$before" ]]; then
+            echo "moved=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git push --force-with-lease="refs/heads/update:$before" origin update
+          echo "moved=true" >> "$GITHUB_OUTPUT"
+      - name: Open or rework the pull request
+        if: steps.move.outputs.moved == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/herdr-plus/open update --report .git/herdr-plus-update.md

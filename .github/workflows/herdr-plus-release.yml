@@ -1,0 +1,51 @@
+# Each land releases (scripts/herdr-plus/release): the checks again on
+# main, the build, then a GitHub Release herdr-plus-<herdr>.<n> with
+# Herdr.app, which makes its tag. A change to HERDR-PLUS.md alone releases
+# nothing.
+name: herdr-plus release
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: [HERDR-PLUS.md]
+
+# gh acts on this fork, never on Herdr's repository (a fork's default).
+env:
+  GH_REPO: ${{ github.repository }}
+
+permissions:
+  contents: read
+
+# One at a time, never cancelled: a cancelled run is a release half made.
+concurrency:
+  group: herdr-plus-release
+  cancel-in-progress: false
+
+jobs:
+  test:
+    uses: ./.github/workflows/herdr-plus-test.yml
+
+  build:
+    uses: ./.github/workflows/herdr-plus-build.yml
+    with:
+      ref: ${{ github.sha }}
+
+  release:
+    needs: [test, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: herdr-plus-macos-aarch64
+          path: dist
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/herdr-plus/release

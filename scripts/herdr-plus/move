@@ -1,0 +1,114 @@
+#!/usr/bin/env bash
+# Moves main onto a newer Herdr as the branch `update`: upstream's
+# tag v<new>, the tooling commit made again, then each feature commit
+# picked. A feature that conflicts is left out and named in the report;
+# `check` then fails on `update` until it's put back (the report says how).
+# The report, for the pull request: .git/herdr-plus-update.md.
+#
+#   scripts/herdr-plus/move [<version>]   (default: upstream's newest release)
+#   --from <ref>     what to move (default main, else origin/main)
+#   --onto <ref>     a trial onto any commit (upstream/master, say): the
+#                    branch try/move, no report of versions
+#   --force          make `update` again even when it's current
+#   --no-fetch       don't fetch upstream first
+#
+# Nothing to do (exit 0, `update` untouched) when upstream's release isn't
+# newer, or when `update` (local or origin's) was already moved from this
+# main onto this version: a fix pushed to it stays.
+source "$(dirname "$0")/common.sh"
+
+from="" onto="" version="" force=false fetch=true
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --from) from="$2"; shift 2 ;;
+    --onto) onto="$2"; shift 2 ;;
+    --force) force=true; shift ;;
+    --no-fetch) fetch=false; shift ;;
+    -*) die "unknown option $1 (see the top of $0)" ;;
+    *) version="$1"; shift ;;
+  esac
+done
+
+if $fetch; then git fetch -q --tags "$(upstream_remote)"; fi
+from="${from:-$(branch_ref "$MAIN")}" || die "no $MAIN branch (nor origin/$MAIN): --from <ref>"
+src="$(git rev-parse --verify "$from^{commit}")"
+old_base="$(base_of "$src")" old="${old_base#v}"
+table="$(stack "$old_base" "$src")"
+
+if [[ -n "$onto" ]]; then
+  base="$(git rev-parse --verify "$onto^{commit}")" new="$onto" branch="try/move"
+else
+  new="${version:-$(released)}"
+  [[ -n "$new" && "$new" != null ]] || die "couldn't read upstream's newest release"
+  if ! newer "$new" "$old"; then
+    say "$from is on Herdr $old; upstream's is $new: nothing to do"
+    exit 0
+  fi
+  ensure_tag "v$new"
+  base="v$new" branch="$UPDATE"
+  if ! $force && cur="$(branch_ref "$UPDATE")"; then
+    if [[ "$(version_of "$cur")" == "$new" && "$(trailer "$(stack "v$new" "$cur" 2>/dev/null | awk '$2 == "tooling" { print $1 }')" Moved-From 2>/dev/null)" == "$src" ]]; then
+      say "$cur is $from (${src:0:12}) moved onto v$new already: nothing to do (--force to make it again)"
+      exit 0
+    fi
+  fi
+fi
+
+say "moving $from (${src:0:12}, Herdr $old) onto $new: $(features <<<"$table" | paste -sd' ' -)"
+wt="$(scratch "$base")"
+trap 'drop_scratch "$wt"' EXIT
+skipped=() empty=()
+(cd "$wt" && make_tooling "$src" "$src")
+while read -r sha id; do
+  [[ "$id" == tooling ]] && continue
+  if (cd "$wt" && "${G[@]}" cherry-pick --empty=keep --allow-empty "$sha" >/dev/null 2>&1); then
+    if (cd "$wt" && git diff --quiet HEAD^ HEAD); then empty+=("$id"); fi
+  else
+    conflicts="$(cd "$wt" && git diff --name-only --diff-filter=U | paste -sd' ' -)"
+    (cd "$wt" && "${G[@]}" cherry-pick --abort) 2>/dev/null || true
+    skipped+=("$id ${sha:0:12} $conflicts")
+  fi
+done <<<"$table"
+tip="$(git -C "$wt" rev-parse HEAD)"
+git branch -f "$branch" "$tip"
+
+report="$GIT_DIR_ABS/herdr-plus-update.md"
+{
+  echo "## Herdr $old → $new"
+  echo
+  echo "\`$from\` (\`${src:0:12}\`) moved onto \`$(git describe --tags --exact-match "$base" 2>/dev/null || echo "$new")\`: $(features <<<"$table" | sed 's/.*/`&`/' | paste -sd' ' - | sed 's/ /, /g'). Our tooling's commit is made again."
+  echo
+  if [[ ${#skipped[@]} -gt 0 ]]; then
+    echo "### Left out: they conflict"
+    echo
+    for s in "${skipped[@]}"; do
+      read -r id sha files <<<"$s"
+      echo "- **$id** (\`$sha\` on $MAIN), conflicts in $(sed 's/[^ ]*/`&`/g; s/ /, /g' <<<"$files")"
+    done
+    echo
+    echo "Put each back on \`$UPDATE\`: \`git cherry-pick <sha>\`, resolve, \`git add\`,"
+    echo "\`git cherry-pick --continue\` (it keeps the message and its trailer), then push"
+    echo "\`$UPDATE\`. A feature upstream now covers: drop it instead, with your go."
+    echo
+  fi
+  if [[ ${#empty[@]} -gt 0 ]]; then
+    echo "### Empty now: upstream has the change"
+    echo
+    printf -- '- **%s**: propose dropping it\n' "${empty[@]}"
+    echo
+  fi
+  if [[ "$branch" == "$UPDATE" ]]; then
+    "$HERE/watch" "$old_base" "$base"
+    echo
+  fi
+  echo "<details><summary>The features, $old → $new (git range-diff)</summary>"
+  echo
+  echo '```'
+  git range-diff --no-color "$(owner_of tooling <<<"$table")..$src" "$(git rev-list --reverse "$base..$tip" | head -1)..$tip" | head -c 50000
+  echo '```'
+  echo
+  echo "</details>"
+} >"$report"
+
+say "$branch: $(git rev-list --count "$base..$tip") commits on $new${skipped[*]+; left out (conflicts): $(for s in "${skipped[@]}"; do echo -n "${s%% *} "; done)}"
+say "the report: $report"

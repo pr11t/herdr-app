@@ -1,0 +1,37 @@
+# Opens the pull request for a pushed <id>/<topic> branch into main
+# (scripts/herdr-plus/open), with GitHub's own token: agents can't open
+# them. Pull requests it opens start no workflows and need none: the checks
+# ran on the push and belong to the commit. The update branch's is opened
+# by herdr-plus-update.yml. Needs the repository setting "Allow GitHub
+# Actions to create and approve pull requests".
+name: herdr-plus pull request
+
+on:
+  push:
+    branches: ["*/**"]
+
+# gh acts on this fork, never on Herdr's repository (a fork's default).
+env:
+  GH_REPO: ${{ github.repository }}
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: herdr-plus-pr-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  open:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Open the pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/herdr-plus/open

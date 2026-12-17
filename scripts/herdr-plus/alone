@@ -1,0 +1,115 @@
+#!/usr/bin/env bash
+# Each feature stands alone, so it can be dropped or offered upstream as it
+# is: its one commit, on upstream's tag, with nothing else of ours:
+#   1. applies cleanly;
+#   2. compiles, tests included (cargo check --all-targets);
+#   3. passes upstream's mod API lock (tests/api_lock.rs) and its own
+#      tests: the test files it adds (tests/<name>.rs) and the unit tests in
+#      the source files it adds (src/<path>.rs, by module path).
+# Upstream's whole suite runs once, on the whole stack (scripts/herdr-plus/test).
+#
+# One scratch worktree, reset to the tag for each feature, and one target
+# folder (this checkout's target/, unless CARGO_TARGET_DIR says otherwise):
+# dependencies compile once, then only what a feature changes.
+#
+#   scripts/herdr-plus/alone [<id>…]     (default: every feature)
+#   --from <ref>     the stack (default HEAD)
+#   --no-test        1 only
+#   --no-run         1 and 2
+#   --keep           leave the worktree, to look into
+source "$(dirname "$0")/common.sh"
+
+from=HEAD level=run keep=false ids=()
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --from) from="$2"; shift 2 ;;
+    --no-test) level=apply; shift ;;
+    --no-run) level=compile; shift ;;
+    --keep) keep=true; shift ;;
+    -*) die "unknown option $1 (see the top of $0)" ;;
+    *) ids+=("$1"); shift ;;
+  esac
+done
+
+base="$(base_of "$from")"
+table="$(stack "$base" "$from")"
+if [[ ${#ids[@]} -eq 0 ]]; then
+  while IFS= read -r id; do ids+=("$id"); done < <(features <<<"$table")
+fi
+for id in "${ids[@]}"; do
+  [[ -n "$(owner_of "$id" <<<"$table")" && "$id" != tooling ]] || die "no feature $id on $from"
+done
+
+# One build folder for every feature (and this checkout): a build-dir per
+# workspace path would start each worktree from nothing.
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}"
+export CARGO_BUILD_BUILD_DIR="${CARGO_BUILD_BUILD_DIR:-$CARGO_TARGET_DIR}"
+# Unoptimized dependencies, as upstream's CI: a shorter compile.
+cfg=(--config 'profile.dev.package."*".opt-level=0' --config 'profile.dev.package.herdr-shell.opt-level=0')
+
+wt="$(scratch "$base")"
+if [[ "$level" != apply ]]; then
+  sub_opts=()
+  if [[ -e vendor/ghostty/.git ]]; then sub_opts=(--reference "$PWD/vendor/ghostty"); fi
+  (cd "$wt" && git submodule update --init -q ${sub_opts[@]+"${sub_opts[@]}"})
+fi
+
+# own_tests: cargo test arguments for the test files the checked-out
+# feature adds.
+own_tests() {
+  local f stem mods=() tests=(--test api_lock)
+  while IFS= read -r f; do
+    case "$f" in
+      tests/*.rs) stem="${f#tests/}"; [[ "$stem" == */* ]] || tests+=(--test "${stem%.rs}") ;;
+      src/*.rs)
+        stem="${f#src/}"; stem="${stem%.rs}"; stem="${stem%/mod}"
+        [[ "$stem" == main || "$stem" == lib ]] || mods+=("${stem//\//::}::")
+        ;;
+    esac
+  done < <(git diff --name-only --diff-filter=A "$base" HEAD)
+  printf '%s\n' "${tests[@]}"
+  if [[ ${#mods[@]} -gt 0 ]]; then printf '%s\n' --bins -- "${mods[@]}"; fi
+}
+
+passed=() failed=()
+for id in "${ids[@]}"; do
+  sha="$(owner_of "$id" <<<"$table")"
+  say "$id: $(git log -1 --format=%s "$sha") on $base"
+  (cd "$wt" && git reset -q --hard "$base" && git clean -qfd)
+  if ! (cd "$wt" && "${G[@]}" cherry-pick --allow-empty "$sha" >/dev/null 2>&1); then
+    conflicts="$(cd "$wt" && git diff --name-only --diff-filter=U | paste -sd' ' -)"
+    (cd "$wt" && "${G[@]}" cherry-pick --abort) 2>/dev/null || true
+    failed+=("$id: doesn't apply alone on $base (conflicts in $conflicts)")
+    continue
+  fi
+  if [[ "$level" != apply ]] && ! (cd "$wt" && cargo check --locked -q -p herdr-app --all-targets "${cfg[@]}"); then
+    failed+=("$id: doesn't compile alone on $base")
+    continue
+  fi
+  if [[ "$level" == run ]]; then
+    args=()
+    while IFS= read -r a; do args+=("$a"); done < <(cd "$wt" && own_tests)
+    say "$id: cargo test ${args[*]}"
+    # Integration and unit tests run apart: a filter after `--` would
+    # apply to both.
+    split=${#args[@]}
+    for i in "${!args[@]}"; do if [[ "${args[$i]}" == --bins ]]; then split=$i; break; fi; done
+    if ! (cd "$wt" && cargo test --locked -q -p herdr-app "${cfg[@]}" "${args[@]:0:$split}"); then
+      failed+=("$id: its tests or the API lock fail alone")
+      continue
+    fi
+    if [[ $split -lt ${#args[@]} ]] && ! (cd "$wt" && cargo test --locked -q -p herdr-app "${cfg[@]}" "${args[@]:$split}"); then
+      failed+=("$id: its unit tests fail alone")
+      continue
+    fi
+  fi
+  passed+=("$id")
+done
+
+if $keep; then say "kept $wt"; else drop_scratch "$wt"; fi
+case "$level" in apply) what=applied ;; compile) what="applied and compiled" ;; *) what=tested ;; esac
+[[ ${#passed[@]} -eq 0 ]] || say "alone on $base, $what: ${passed[*]}"
+if [[ ${#failed[@]} -gt 0 ]]; then
+  printf 'herdr-plus: %s\n' "${failed[@]}" >&2
+  exit 1
+fi
