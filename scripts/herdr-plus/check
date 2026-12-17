@@ -1,0 +1,80 @@
+#!/usr/bin/env bash
+# main holds together (run it before landing, on land --preview's commit):
+#   - the stack: one Herdr-Plus trailer per commit, ids unique, tooling
+#     first, no merges (common.sh);
+#   - each commit keeps to its part: tooling only our files and
+#     README.md's pointer; a feature never our files or .github/;
+#   - each feature alone: its commit applies on Herdr's tag with nothing
+#     else of ours, so dropping it (or offering it upstream) is a clean
+#     removal. No build: Herdr's whole suite runs on the whole stack
+#     (scripts/herdr-plus/test), and a drop's branch runs it before landing;
+#   - HERDR-PLUS.md lists each feature as (`<id>`), and nothing else;
+#   - lean: no file that .gitignore keeps out (AGENTS.local.md, say) is
+#     tracked;
+#   - --against <ref>: every feature of <ref> is here too (the update
+#     branch against main: a feature left out by a conflict fails).
+# Then prints the stack.
+#
+#   scripts/herdr-plus/check [--against <ref>] [<ref>]     (default HEAD)
+source "$(dirname "$0")/common.sh"
+
+ref=HEAD against=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --against) against="$2"; shift 2 ;;
+    -*) die "unknown option $1 (see the top of $0)" ;;
+    *) ref="$1"; shift ;;
+  esac
+done
+
+base="$(base_of "$ref")"
+table="$(stack "$base" "$ref")"
+problems=()
+while read -r sha id; do
+  while IFS=$'\t' read -r status path; do
+    if [[ "$id" == tooling ]]; then
+      is_tooling_path "$path" && continue
+      [[ "$path" == README.md && "$status" == M ]] && continue
+      problems+=("$(describe "$sha"): tooling's commit touches $path ($status)")
+    elif is_tooling_path "$path" || [[ "$path" == .github/* ]]; then
+      problems+=("$(describe "$sha"): feature $id touches $path (our tooling's, or .github/)")
+    fi
+  done < <(git diff-tree --no-commit-id -r --name-status "$sha")
+done <<<"$table"
+
+wt="$(scratch "$base")"
+trap 'drop_scratch "$wt"' EXIT
+while read -r sha id; do
+  [[ "$id" == tooling ]] && continue
+  (cd "$wt" && git reset -q --hard "$base")
+  if ! (cd "$wt" && "${G[@]}" cherry-pick --allow-empty "$sha" >/dev/null 2>&1); then
+    conflicts="$(cd "$wt" && git diff --name-only --diff-filter=U | paste -sd' ' -)"
+    (cd "$wt" && "${G[@]}" cherry-pick --abort) 2>/dev/null || true
+    problems+=("feature $id doesn't apply alone on $base (conflicts in $conflicts): it leans on another feature's lines")
+  fi
+done <<<"$table"
+
+listed="$(git show "$ref:HERDR-PLUS.md" 2>/dev/null | grep -o '(`[a-z0-9-]*`)' | tr -d '(`)' | sort -u || true)"
+have="$(features <<<"$table" | sort)"
+for id in $(comm -13 <(echo "$listed") <(echo "$have")); do problems+=("HERDR-PLUS.md doesn't list feature $id (as (\`$id\`))"); done
+for id in $(comm -23 <(echo "$listed") <(echo "$have")); do problems+=("HERDR-PLUS.md lists $id, which isn't a feature here"); done
+
+if [[ -n "$against" ]]; then
+  theirs="$(stack "$(base_of "$against")" "$against" | features | sort)"
+  for id in $(comm -23 <(echo "$theirs") <(echo "$have")); do
+    problems+=("feature $id of $against is missing: left out by a conflict? (the update's report says how to put it back)")
+  done
+fi
+
+if [[ "$ref" == HEAD ]]; then
+  while IFS= read -r f; do
+    if [[ -n "$f" ]]; then problems+=("lean: $f is tracked, though .gitignore keeps it out"); fi
+  done < <(git ls-files -ci --exclude-standard)
+fi
+
+if [[ ${#problems[@]} -gt 0 ]]; then
+  printf 'herdr-plus: %s\n' "${problems[@]}" >&2
+  exit 1
+fi
+say "$ref: Herdr ${base#v} plus"
+while read -r sha id; do printf '  %s  %-14s %s\n' "${sha:0:12}" "$id" "$(git log -1 --format=%s "$sha")" >&2; done <<<"$table"
